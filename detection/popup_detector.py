@@ -91,16 +91,16 @@ class PopupDetector:
         ):
             return PopupType.POPUP_A_CASH
 
+        # POPUP D: Error alert (checked before confirmation patterns so error text is never auto-accepted)
+        for kw in self.ERROR_KEYWORDS:
+            if kw in normalized:
+                return PopupType.POPUP_D_ERROR
+
         # POPUP B: Fake Violation confirmation
         for pat in self.popup_settings.fake_violation_popup_patterns:
             clean_pat = " ".join(pat.lower().split())
             if clean_pat and clean_pat in normalized:
                 return PopupType.POPUP_B_FAKE_VIOLATION
-
-        # POPUP D: Error alert
-        for kw in self.ERROR_KEYWORDS:
-            if kw in normalized:
-                return PopupType.POPUP_D_ERROR
 
         # POPUP C: Anything unrecognized
         return PopupType.POPUP_C_UNKNOWN

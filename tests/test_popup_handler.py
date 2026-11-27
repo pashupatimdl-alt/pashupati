@@ -24,8 +24,14 @@ def test_classify_cash_popup():
 
 def test_classify_fake_violation_popup():
     detector, _ = _make_handler()
-    ptype = detector.classify_message("Do you want to mark this transaction as fake violation?")
+    ptype = detector.classify_message("Are you sure to make this transaction as fake violation?")
     assert ptype == PopupType.POPUP_B_FAKE_VIOLATION
+
+
+def test_error_mentioning_fake_violation_is_classified_as_error():
+    detector, _ = _make_handler()
+    ptype = detector.classify_message("Error: fake violation request failed")
+    assert ptype == PopupType.POPUP_D_ERROR
 
 
 def test_classify_unknown_popup():

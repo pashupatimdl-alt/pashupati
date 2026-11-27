@@ -115,6 +115,7 @@ class SettingsWidget(QWidget):
         self.fv_patterns_edit = QLineEdit()
         self.fv_resp_combo = QComboBox()
         self.fv_resp_combo.addItems(["YES", "NO"])
+        self.fv_requires_confirm_chk = QCheckBox("Require Confirm Click After Fake Violation YES (Default: OFF)")
         self.unknown_action_combo = QComboBox()
         self.unknown_action_combo.addItems(["PAUSE"])
 
@@ -122,6 +123,7 @@ class SettingsWidget(QWidget):
         p_form.addRow("Cash Popup Response:", self.cash_resp_combo)
         p_form.addRow("Fake Violation Patterns (comma):", self.fv_patterns_edit)
         p_form.addRow("Fake Violation Response:", self.fv_resp_combo)
+        p_form.addRow(self.fv_requires_confirm_chk)
         p_form.addRow("Unknown Popup Action:", self.unknown_action_combo)
         vbox.addWidget(p_group)
 
@@ -200,6 +202,7 @@ class SettingsWidget(QWidget):
         self.cash_resp_combo.setCurrentText(self.settings.popup.cash_popup_response)
         self.fv_patterns_edit.setText(", ".join(self.settings.popup.fake_violation_popup_patterns))
         self.fv_resp_combo.setCurrentText(self.settings.popup.fake_violation_response)
+        self.fv_requires_confirm_chk.setChecked(self.settings.popup.fake_violation_requires_confirm)
         self.unknown_action_combo.setCurrentText(self.settings.popup.unknown_popup_action)
 
         self.consec_fail_spin.setValue(self.settings.safety.stop_after_consecutive_failures)
@@ -246,6 +249,7 @@ class SettingsWidget(QWidget):
             p.strip() for p in self.fv_patterns_edit.text().split(",") if p.strip()
         ]
         self.settings.popup.fake_violation_response = self.fv_resp_combo.currentText()
+        self.settings.popup.fake_violation_requires_confirm = self.fv_requires_confirm_chk.isChecked()
         self.settings.popup.unknown_popup_action = self.unknown_action_combo.currentText()
 
         self.settings.safety.stop_after_consecutive_failures = self.consec_fail_spin.value()

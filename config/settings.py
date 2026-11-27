@@ -119,13 +119,14 @@ class PopupSettings:
     cash_popup_response: str = "NO"
     fake_violation_popup_patterns: list[str] = field(
         default_factory=lambda: [
+            "are you sure to make this transaction as fake violation?",
             "do you want to mark this transaction as fake violation?",
             "are you sure you want to mark fake violation?",
             "confirm fake violation",
-            "fake violation",
         ]
     )
     fake_violation_response: str = "YES"
+    fake_violation_requires_confirm: bool = False
     unknown_popup_action: str = "PAUSE"
 
 
@@ -136,7 +137,7 @@ class SafetySettings:
     stop_after_consecutive_failures: int = 3
     pause_on_duplicate_transaction: bool = True
     pause_on_unexpected_screen: bool = True
-    pause_on_multiple_green: bool = True
+    pause_on_multiple_green: bool = False
     require_confirm_approval_in_assisted: bool = True
     save_debug_screenshots: bool = True
     emergency_stop_hotkey: str = "Ctrl+Shift+X"

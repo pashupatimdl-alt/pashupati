@@ -96,6 +96,7 @@ class AuditEngine:
         self._total_success = 0
         self._total_failed = 0
         self._dry_run_seen: set[str] = set()
+        self._unverified_transaction: str | None = None
 
     def _log(self, msg: str, *, transaction_number: str = "", step_name: str = "ENGINE", status: str = "INFO") -> None:
         ts = datetime.now().strftime("%H:%M:%S")
@@ -238,7 +239,7 @@ class AuditEngine:
             self.client, use_ocr_fallback=self.settings.audit.enable_ocr_fallback
         )
         if pre_popup.is_present:
-            self._log(f"Unexpected popup already open: {pre_popup.message}", status="WARNING")
+            self._log(f"Audit Paused Due to Error: {pre_popup.message}", status="WARNING")
             self.request_pause(f"Popup requires attention: {pre_popup.message}")
             self.callbacks.on_alert("Popup Detected", pre_popup.message)
             return None
@@ -248,23 +249,46 @@ class AuditEngine:
             self.client, use_ocr_fallback=self.settings.audit.enable_ocr_fallback
         )
         if not tx_data.is_valid:
-            self._log("Waiting for Transaction Number to load...", step_name="READ")
+            self._log("Waiting for Next Transaction", step_name="READ")
             return None
+
+        if self._unverified_transaction and self._unverified_transaction == tx_data.transaction_number:
+            msg = (
+                f"Audit Paused Due to Error: Previous transaction {self._unverified_transaction} "
+                "is not verified complete."
+            )
+            self._log(msg, transaction_number=tx_data.transaction_number, step_name="VERIFY", status="WARNING")
+            self.request_pause(msg)
+            self.callbacks.on_alert("Verification Pending", msg)
+            return None
+        if self._unverified_transaction and self._unverified_transaction != tx_data.transaction_number:
+            self._unverified_transaction = None
 
         if page_state.plaza_name:
             tx_data.plaza_name = page_state.plaza_name
         plaza_name = tx_data.plaza_name or self.settings.plaza_name
 
         buttons = self.button_detector.detect_all_buttons(self.client)
+        self._log("Checking AVC Class", transaction_number=tx_data.transaction_number, step_name="DETECT")
         decision = self.decision_engine.decide(buttons)
 
         avc_status = buttons["avc_class"].state.value
         tc_status = buttons["tc_class"].state.value
         fv_status = buttons["fake_violation"].state.value
 
-        self._log(f"Transaction {tx_data.transaction_number} Detected", transaction_number=tx_data.transaction_number, step_name="DETECT")
+        if decision.action == DecisionAction.SELECT_AVC_CLASS:
+            self._log("AVC Class Green Detected", transaction_number=tx_data.transaction_number, step_name="DETECT")
+        elif decision.action == DecisionAction.SELECT_TC_CLASS:
+            self._log("Checking TC Class", transaction_number=tx_data.transaction_number, step_name="DETECT")
+            self._log("TC Class Green Detected", transaction_number=tx_data.transaction_number, step_name="DETECT")
+        elif decision.action == DecisionAction.SELECT_FAKE_VIOLATION:
+            self._log("Checking TC Class", transaction_number=tx_data.transaction_number, step_name="DETECT")
+            self._log("Fake Violation Green Detected", transaction_number=tx_data.transaction_number, step_name="DETECT")
+        elif decision.action == DecisionAction.WAIT_NO_GREEN:
+            self._log("Checking TC Class", transaction_number=tx_data.transaction_number, step_name="DETECT")
+
         self.callbacks.on_transaction_updated(
-            tx_data, buttons, decision, "Inspected Transaction & Buttons", "PENDING"
+            tx_data, buttons, decision, "Checking Audit Buttons", "PENDING"
         )
 
         # 4. Dry Run Mode
@@ -273,15 +297,15 @@ class AuditEngine:
                 tx_data, buttons, decision, plaza_name, start_ts, start_mono
             )
 
-        # 5. Handle pause/wait decisions before touching the browser
+        # 5. Handle wait / pause decisions before touching the browser
         if decision.action == DecisionAction.WAIT_NO_GREEN:
             self._log(
-                f"No green audit button on {tx_data.transaction_number}; waiting without skipping.",
+                "Waiting for Green Audit Button",
                 transaction_number=tx_data.transaction_number,
                 step_name="DECISION",
             )
             self.callbacks.on_transaction_updated(
-                tx_data, buttons, decision, "No green button - waiting", "WAIT"
+                tx_data, buttons, decision, "Waiting for Green Audit Button", "WAIT"
             )
             return None
 
@@ -290,7 +314,12 @@ class AuditEngine:
             DecisionAction.PAUSE_LOW_CONFIDENCE,
         ):
             shot = self._capture_debug_screenshot(f"pause_{tx_data.transaction_number}")
-            self._log(decision.reason, transaction_number=tx_data.transaction_number, step_name="DECISION", status="WARNING")
+            self._log(
+                f"Audit Paused Due to Error: {decision.reason}",
+                transaction_number=tx_data.transaction_number,
+                step_name="DECISION",
+                status="WARNING",
+            )
             self.request_pause(decision.reason)
             self.callbacks.on_alert("Operator Review Required", decision.reason)
             rec = self._build_tx_record(
@@ -315,10 +344,15 @@ class AuditEngine:
                 )
             return rec
 
-        # 6. Lock transaction & check duplicate protection
+        # 6. Lock transaction & check duplicate protection (Rule 8)
         lock_res = self.verifier.begin_transaction(tx_data.transaction_number)
         if not lock_res.ok:
-            self._log(lock_res.message, transaction_number=tx_data.transaction_number, step_name="VERIFY", status="WARNING")
+            self._log(
+                f"Audit Paused Due to Error: {lock_res.message}",
+                transaction_number=tx_data.transaction_number,
+                step_name="VERIFY",
+                status="WARNING",
+            )
             self.request_pause(lock_res.message)
             self.callbacks.on_alert("Duplicate Transaction Protection", lock_res.message)
             return None
@@ -329,7 +363,12 @@ class AuditEngine:
             tx_data.transaction_number, page_state.status, target_btn
         )
         if not pre_check.ok:
-            self._log(pre_check.message, transaction_number=tx_data.transaction_number, step_name="VERIFY", status="WARNING")
+            self._log(
+                f"Audit Paused Due to Error: {pre_check.message}",
+                transaction_number=tx_data.transaction_number,
+                step_name="VERIFY",
+                status="WARNING",
+            )
             self.request_pause(pre_check.message)
             return None
 
@@ -338,23 +377,22 @@ class AuditEngine:
             return None
 
         # 8. Click selected audit class button
-        self._log(
-            f"{decision.target_button.upper()} Green -> Selecting",
-            transaction_number=tx_data.transaction_number,
-            step_name="ACTION",
-        )
         if not self._click_audit_button(decision.target_button):
             return self._record_failure(
                 tx_data, plaza_name, avc_status, tc_status, fv_status,
-                decision.target_button, "Failed to click audit action button",
+                decision.target_button, "Audit Paused Due to Error: Failed to click audit action button",
                 start_ts, start_mono,
             )
 
         self.verifier.record_action_clicked(decision.target_button)
-        self._log(
-            f"{decision.target_button.upper()} Selected",
-            transaction_number=tx_data.transaction_number,
-            step_name="ACTION",
+        selected_msg = {
+            "avc_class": "AVC Class Selected",
+            "tc_class": "TC Class Selected",
+            "fake_violation": "Fake Violation Clicked",
+        }[decision.target_button]
+        self._log(selected_msg, transaction_number=tx_data.transaction_number, step_name="ACTION")
+        self.callbacks.on_transaction_updated(
+            tx_data, buttons, decision, selected_msg, "PENDING"
         )
         time.sleep(self.settings.audit.wait_after_click_ms / 1000.0)
 
@@ -367,12 +405,31 @@ class AuditEngine:
         if popup_outcome is not None:
             popup_type_str = popup_outcome.popup_type.value
             popup_resp_str = popup_outcome.response_clicked
-            self._log(
-                f"{popup_type_str} Detected -> {popup_resp_str or 'PAUSED'} ({popup_outcome.notes})",
-                transaction_number=tx_data.transaction_number,
-                step_name="POPUP",
-                status="INFO" if popup_outcome.handled else "WARNING",
-            )
+
+            if popup_outcome.popup_type == PopupType.POPUP_A_CASH:
+                self._log("Cash Conversion Popup Detected", transaction_number=tx_data.transaction_number, step_name="POPUP")
+                if popup_outcome.handled:
+                    self._log(
+                        f"Cash Conversion {popup_resp_str} Selected",
+                        transaction_number=tx_data.transaction_number,
+                        step_name="POPUP",
+                    )
+            elif popup_outcome.popup_type == PopupType.POPUP_B_FAKE_VIOLATION:
+                self._log("Fake Violation Popup Detected", transaction_number=tx_data.transaction_number, step_name="POPUP")
+                if popup_outcome.handled:
+                    self._log(
+                        f"Fake Violation {popup_resp_str} Selected",
+                        transaction_number=tx_data.transaction_number,
+                        step_name="POPUP",
+                    )
+            else:
+                self._log(
+                    f"Audit Paused Due to Error: {popup_outcome.notes}",
+                    transaction_number=tx_data.transaction_number,
+                    step_name="POPUP",
+                    status="WARNING",
+                )
+
             if popup_outcome.session_expired or popup_outcome.should_pause or popup_outcome.should_stop_transaction:
                 shot = self._capture_debug_screenshot(f"popup_{tx_data.transaction_number}")
                 self.request_pause(popup_outcome.notes)
@@ -400,42 +457,39 @@ class AuditEngine:
                         )
                     )
                 return rec
-
-        # 10. Verify selection applied
-        buttons_after = self.button_detector.detect_all_buttons(self.client)
-        # Note: For Fake Violation, Confirm may or may not be required depending on TollXpert build
-        confirm_btn_after = buttons_after.get("confirm")
-        confirm_required = bool(
-            confirm_btn_after and confirm_btn_after.is_visible and confirm_btn_after.is_enabled
-        )
-
-        sel_ver = self.verifier.verify_selection_applied(
-            decision.target_button,
-            buttons_after,
-            allow_confirm_green=True,
-        )
-        if decision.target_button != "fake_violation" and not sel_ver.ok:
+        elif decision.target_button == "fake_violation":
+            err_msg = "Audit Paused Due to Error: Expected Fake Violation confirmation popup did not appear."
+            shot = self._capture_debug_screenshot(f"fv_nopopup_{tx_data.transaction_number}")
+            self._log(err_msg, transaction_number=tx_data.transaction_number, step_name="POPUP", status="WARNING")
+            self.request_pause(err_msg)
+            self.callbacks.on_alert("Fake Violation Popup Missing", err_msg)
             return self._record_failure(
                 tx_data, plaza_name, avc_status, tc_status, fv_status,
-                decision.target_button, sel_ver.message,
-                start_ts, start_mono,
-                popup_type=popup_type_str, popup_response=popup_resp_str,
+                decision.target_button, err_msg, start_ts, start_mono,
             )
 
-        # If Fake Violation already auto-advanced the transaction after YES
-        post_popup_tx = self.tx_reader.read(
-            self.client, use_ocr_fallback=self.settings.audit.enable_ocr_fallback
-        )
-        if (
-            decision.target_button == "fake_violation"
-            and post_popup_tx.transaction_number
-            and post_popup_tx.transaction_number != tx_data.transaction_number
-        ):
-            return self._record_success(
-                tx_data, plaza_name, avc_status, tc_status, fv_status,
-                decision.target_button, popup_type_str, popup_resp_str,
-                "AUTO_ADVANCED_AFTER_POPUP", start_ts, start_mono, buttons_after, decision,
-            )
+        # 10. Determine whether Confirm is required (Rules 1, 2, 3)
+        # Rule 1 & Rule 2: AVC Class and TC Class ALWAYS follow with Confirm.
+        # Rule 3: Fake Violation YES is final; do NOT click Confirm unless explicitly configured.
+        buttons_after = self.button_detector.detect_all_buttons(self.client)
+        if decision.target_button in ("avc_class", "tc_class"):
+            confirm_required = True
+            # Wait briefly if Confirm takes a moment to enable after popup closes
+            confirm_btn_after = buttons_after.get("confirm")
+            if not (confirm_btn_after and confirm_btn_after.is_visible and confirm_btn_after.is_enabled):
+                time.sleep(0.25)
+                buttons_after = self.button_detector.detect_all_buttons(self.client)
+                confirm_btn_after = buttons_after.get("confirm")
+            if not (confirm_btn_after and confirm_btn_after.is_visible and confirm_btn_after.is_enabled):
+                return self._record_failure(
+                    tx_data, plaza_name, avc_status, tc_status, fv_status,
+                    decision.target_button,
+                    f"Audit Paused Due to Error: Confirm button not enabled after {decision.target_button}.",
+                    start_ts, start_mono,
+                    popup_type=popup_type_str, popup_response=popup_resp_str,
+                )
+        else:
+            confirm_required = bool(self.settings.popup.fake_violation_requires_confirm)
 
         # 11. Assisted Mode Approval Gate before Confirm
         if confirm_required and active_mode == AutomationMode.ASSISTED and self.settings.safety.require_confirm_approval_in_assisted:
@@ -455,7 +509,6 @@ class AuditEngine:
             )
             self.callbacks.on_approval_requested(tx_data, decision)
 
-            # Wait until operator approves, rejects, or stops
             while not self._approval_event.is_set() and not self._stop_event.is_set():
                 time.sleep(0.15)
 
@@ -466,20 +519,23 @@ class AuditEngine:
 
             self._set_state(EngineState.RUNNING, "Operator approved Confirm")
 
-        # 12. Click Confirm once (guarded)
+        # 12. Click Confirm once (guarded) when required
         if confirm_required:
             can_confirm = self.verifier.can_click_confirm(tx_data.transaction_number)
             if not can_confirm.ok:
-                self._log(can_confirm.message, transaction_number=tx_data.transaction_number, status="WARNING")
+                self._log(
+                    f"Audit Paused Due to Error: {can_confirm.message}",
+                    transaction_number=tx_data.transaction_number,
+                    status="WARNING",
+                )
                 self.request_pause(can_confirm.message)
                 return None
 
-            # Re-verify transaction number did not shift right before Confirm
             pre_confirm_tx = self.tx_reader.read(self.client, use_ocr_fallback=False)
             if pre_confirm_tx.transaction_number and pre_confirm_tx.transaction_number != tx_data.transaction_number:
                 msg = (
-                    f"Transaction changed from {tx_data.transaction_number} to "
-                    f"{pre_confirm_tx.transaction_number} before Confirm. Pausing."
+                    f"Audit Paused Due to Error: Transaction changed from {tx_data.transaction_number} "
+                    f"to {pre_confirm_tx.transaction_number} before Confirm."
                 )
                 self.request_pause(msg)
                 return None
@@ -488,22 +544,30 @@ class AuditEngine:
             if not self._click_audit_button("confirm"):
                 return self._record_failure(
                     tx_data, plaza_name, avc_status, tc_status, fv_status,
-                    decision.target_button, "Failed to click Confirm button",
+                    decision.target_button, "Audit Paused Due to Error: Failed to click Confirm button",
                     start_ts, start_mono,
                     popup_type=popup_type_str, popup_response=popup_resp_str,
                 )
             self._log(
-                "Transaction Confirmed (clicked Confirm once)",
+                "Confirm Button Clicked",
                 transaction_number=tx_data.transaction_number,
                 step_name="CONFIRM",
             )
+            self.callbacks.on_transaction_updated(
+                tx_data, buttons_after, decision, "Confirm Button Clicked", "PENDING"
+            )
 
-            # Check for any popup triggered by Confirm itself
-            time.sleep(0.35)
+            time.sleep(0.25)
             post_confirm_popup = self.popup_handler.handle_if_present(
                 self.client, use_ocr_fallback=self.settings.audit.enable_ocr_fallback
             )
             if post_confirm_popup is not None and not post_confirm_popup.handled:
+                self._log(
+                    f"Audit Paused Due to Error: {post_confirm_popup.notes}",
+                    transaction_number=tx_data.transaction_number,
+                    step_name="POPUP",
+                    status="ERROR",
+                )
                 self.request_pause(post_confirm_popup.notes)
                 self.callbacks.on_alert("Post-Confirm Popup", post_confirm_popup.notes)
                 return self._record_failure(
@@ -513,60 +577,71 @@ class AuditEngine:
                     popup_type=post_confirm_popup.popup_type.value,
                 )
 
-            # 13. Post-Confirm verification
-            ver = self.verifier.verify_post_confirm(
-                self.client,
-                self.page_detector,
-                self.tx_reader,
-                self.button_detector,
-                expected_transaction_number=tx_data.transaction_number,
-                previous_audited_count=tx_data.audited_transactions,
-            )
-            if not ver.ok:
-                shot = self._capture_debug_screenshot(f"verify_fail_{tx_data.transaction_number}")
-                self._log(ver.message, transaction_number=tx_data.transaction_number, step_name="VERIFY", status="WARNING")
-                self.request_pause(ver.message)
-                self.callbacks.on_alert("Verification Uncertain", ver.message)
-                rec = self._build_tx_record(
-                    tx_data, plaza_name, avc_status, tc_status, fv_status,
-                    action_selected=decision.target_button,
-                    popup_type=popup_type_str,
-                    popup_response=popup_resp_str,
-                    confirmation_status=ver.status.value,
-                    audit_result="PAUSED",
-                    error_description=ver.message,
-                    start_ts=start_ts,
-                    duration_ms=(time.monotonic() - start_mono) * 1000.0,
-                    dry_run=False,
-                )
-                self.db.log_transaction(rec)
-                if shot:
-                    self.db.log_error(
-                        ErrorLogRecord(
-                            session_id=self.session_id,
-                            transaction_number=tx_data.transaction_number,
-                            error_type=ver.status.value,
-                            error_message=ver.message,
-                            screenshot_path=shot,
-                        )
-                    )
-                return rec
-
+        # 13. Post-Audit verification (Rules 3, 4, 7, 8, 9) - wait for automatic next transaction
+        self._log(
+            "Waiting for Next Transaction",
+            transaction_number=tx_data.transaction_number,
+            step_name="VERIFY",
+        )
+        self.callbacks.on_transaction_updated(
+            tx_data, buttons_after, decision, "Waiting for Next Transaction", "PENDING"
+        )
+        ver = self.verifier.verify_post_confirm(
+            self.client,
+            self.page_detector,
+            self.tx_reader,
+            self.button_detector,
+            expected_transaction_number=tx_data.transaction_number,
+            previous_audited_count=tx_data.audited_transactions,
+        )
+        if not ver.ok:
+            self._unverified_transaction = tx_data.transaction_number
+            shot = self._capture_debug_screenshot(f"verify_fail_{tx_data.transaction_number}")
             self._log(
-                f"Next Transaction Loaded ({ver.new_transaction_number})",
+                f"Audit Paused Due to Error: {ver.message}",
                 transaction_number=tx_data.transaction_number,
                 step_name="VERIFY",
+                status="WARNING",
             )
-            return self._record_success(
+            self.request_pause(ver.message)
+            self.callbacks.on_alert("Verification Uncertain", ver.message)
+            rec = self._build_tx_record(
                 tx_data, plaza_name, avc_status, tc_status, fv_status,
-                decision.target_button, popup_type_str, popup_resp_str,
-                "CONFIRMED_AND_VERIFIED", start_ts, start_mono, buttons_after, decision,
+                action_selected=decision.target_button,
+                popup_type=popup_type_str,
+                popup_response=popup_resp_str,
+                confirmation_status=ver.status.value,
+                audit_result="PAUSED",
+                error_description=ver.message,
+                start_ts=start_ts,
+                duration_ms=(time.monotonic() - start_mono) * 1000.0,
+                dry_run=False,
             )
+            self.db.log_transaction(rec)
+            if shot:
+                self.db.log_error(
+                    ErrorLogRecord(
+                        session_id=self.session_id,
+                        transaction_number=tx_data.transaction_number,
+                        error_type=ver.status.value,
+                        error_message=ver.message,
+                        screenshot_path=shot,
+                    )
+                )
+            return rec
 
+        self._unverified_transaction = None
+        self._log("Audit Completed", transaction_number=tx_data.transaction_number, step_name="VERIFY")
+        self._log(
+            f"Next Transaction Loaded ({ver.new_transaction_number})",
+            transaction_number=tx_data.transaction_number,
+            step_name="VERIFY",
+        )
+        conf_status = "CONFIRMED_AND_VERIFIED" if confirm_required else "FAKE_VIOLATION_YES_VERIFIED"
         return self._record_success(
             tx_data, plaza_name, avc_status, tc_status, fv_status,
             decision.target_button, popup_type_str, popup_resp_str,
-            "COMPLETED_NO_CONFIRM_REQUIRED", start_ts, start_mono, buttons_after, decision,
+            conf_status, start_ts, start_mono, buttons_after, decision,
         )
 
     def _execute_dry_run_cycle(

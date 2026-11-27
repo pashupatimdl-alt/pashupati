@@ -276,36 +276,16 @@ class TransactionVerifier:
                     message=f"Transaction advanced from {expected_transaction_number} to {current_no}.",
                 )
 
-            # Check if audited counter incremented and confirm button disabled
-            if (
-                previous_audited_count
-                and data.audited_transactions
-                and data.audited_transactions != previous_audited_count
-            ):
-                buttons = button_detector.detect_all_buttons(client)
-                confirm_btn = buttons.get("confirm")
-                if confirm_btn and (not confirm_btn.is_enabled or confirm_btn.state == ButtonState.GREY):
-                    return VerificationOutcome(
-                        status=VerificationStatus.VERIFIED_ADVANCED,
-                        ok=True,
-                        transaction_number=expected_transaction_number,
-                        new_transaction_number=current_no,
-                        message=(
-                            f"Audited counter advanced ({previous_audited_count} -> "
-                            f"{data.audited_transactions}) and Confirm disabled."
-                        ),
-                    )
+            time.sleep(0.20)
 
-            time.sleep(0.25)
-
-        # Same transaction number remained after timeout
+        # Same transaction number remained after timeout (Rule 7)
         return VerificationOutcome(
             status=VerificationStatus.UNCERTAIN_SAME_TRANSACTION,
             ok=False,
             transaction_number=expected_transaction_number,
             new_transaction_number=expected_transaction_number,
             message=(
-                f"Transaction {expected_transaction_number} did not advance after Confirm. "
-                "Refusing to re-click Confirm automatically; pausing for operator verification."
+                f"Transaction {expected_transaction_number} remained unchanged after timeout. "
+                "Audit Paused Due to Error; never repeating Confirm blindly."
             ),
         )

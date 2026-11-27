@@ -266,9 +266,22 @@
       fakeViolationPopup: true,
       unknownPopupOnAvc: false,
       advanceOnConfirm: true,
+      advanceOnFakeViolationYes: true,
       nextTrxnNo: "1011399916",
-      selectionApplied: ""
+      selectionApplied: "",
+      confirmClicks: 0
     };
+
+    function advanceToNextTransaction() {
+      document.getElementById("lblTrxnNo").innerText = window.__scenario.nextTrxnNo;
+      const curAudited = parseInt(document.getElementById("auditedTransactions").innerText || "0", 10);
+      document.getElementById("auditedTransactions").innerText = String(curAudited + 1);
+      document.getElementById("lblAuditClass").innerText = "-SELECT-";
+      setBtnState("btnAVCClass", "btn-grey", false, false);
+      setBtnState("btnTCClass", "btn-grey", false, false);
+      setBtnState("btnFakeViolation", "btn-grey", false, false);
+      setBtnState("btnConfirm", "btn-grey", false, false);
+    }
 
     function setBtnState(id, colorClass, enabled, selected) {
       const el = document.getElementById(id);
@@ -310,7 +323,7 @@
       window.__scenario.selectionApplied = "fake_violation";
       document.getElementById("btnFakeViolation").classList.add("selected");
       if (window.__scenario.fakeViolationPopup) {
-        openPopup("Do you want to mark this transaction as fake violation?");
+        openPopup("Are you sure to make this transaction as fake violation?");
       }
     });
 
@@ -318,7 +331,11 @@
       const msg = document.getElementById("popupMsg").innerText.toLowerCase();
       closePopup();
       if (msg.includes("fake violation")) {
-        setBtnState("btnConfirm", "btn-green", true, false);
+        if (window.__scenario.advanceOnFakeViolationYes) {
+          advanceToNextTransaction();
+        } else {
+          setBtnState("btnConfirm", "btn-green", true, false);
+        }
       }
     });
 
@@ -327,15 +344,9 @@
     });
 
     document.getElementById("btnConfirm").addEventListener("click", () => {
+      window.__scenario.confirmClicks += 1;
       if (window.__scenario.advanceOnConfirm) {
-        document.getElementById("lblTrxnNo").innerText = window.__scenario.nextTrxnNo;
-        const curAudited = parseInt(document.getElementById("auditedTransactions").innerText || "0", 10);
-        document.getElementById("auditedTransactions").innerText = String(curAudited + 1);
-        document.getElementById("lblAuditClass").innerText = "-SELECT-";
-        setBtnState("btnAVCClass", "btn-grey", false, false);
-        setBtnState("btnTCClass", "btn-grey", false, false);
-        setBtnState("btnFakeViolation", "btn-grey", false, false);
-        setBtnState("btnConfirm", "btn-grey", false, false);
+        advanceToNextTransaction();
       }
     });
 
@@ -347,6 +358,9 @@
       window.__scenario.cashPopupOnAvc = !!cfg.cashPopupOnAvc;
       window.__scenario.unknownPopupOnAvc = !!cfg.unknownPopupOnAvc;
       window.__scenario.advanceOnConfirm = cfg.advanceOnConfirm !== undefined ? !!cfg.advanceOnConfirm : true;
+      window.__scenario.advanceOnFakeViolationYes = cfg.advanceOnFakeViolationYes !== undefined ? !!cfg.advanceOnFakeViolationYes : true;
+      window.__scenario.confirmClicks = 0;
+      window.__scenario.selectionApplied = "";
       setBtnState("btnAVCClass", cfg.avcGreen ? "btn-green" : "btn-grey", !!cfg.avcGreen, false);
       setBtnState("btnTCClass", cfg.tcGreen ? "btn-green" : "btn-grey", !!cfg.tcGreen, false);
       setBtnState("btnFakeViolation", cfg.fvGreen ? "btn-green" : "btn-grey", !!cfg.fvGreen, false);
