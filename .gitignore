@@ -1,0 +1,22 @@
+# Python / Virtual Environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# PyInstaller Build Outputs
+dist/
+build/*
+!build/windows_exe/
+!build/windows_exe/**
+*.spec.bak
+
+# Local Runtime Data & Logs
+data/
+assets/screenshots/*.png
+*.db
+*.log
+.DS_Store
+Thumbs.db
